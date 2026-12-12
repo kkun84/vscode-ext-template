@@ -36,11 +36,11 @@
     "prepare": "lefthook install"
   },
   "dependencies": {
-    "effect": "4.1.2"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@effect/tsgo": "0.67.5",
-    "@effect/vitest": "4.1.2",
+    "@effect/vitest": "4.2.0",
     "@mizchi/mutator": "0.4.5",
     "@playwright/test": "1.65.0",
     "@types/node": "24.19.2",

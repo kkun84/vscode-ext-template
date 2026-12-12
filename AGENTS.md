@@ -7,6 +7,16 @@ Effect v4で書くVS Code拡張機能の雛形です。設計は[docs/design.md]
 - Node.jsの版は`.node-version`に、pnpmの版は`package.json`の`packageManager`に固定しています。Nixがあれば`nix develop`で揃います。
 - 版が合っているかは`pnpm check-env`で確かめます。
 
+## Learning more about Effect
+
+This repository uses the Effect Typescript library.
+
+Before writing any Effect code, first read `node_modules/effect/AGENTS.md`
+**completely**, and follow the links in the file when required.
+
+If you need to learn more about particular Effect apis and concepts that the
+guide doesn't cover, search through the source code in `node_modules/effect/src`.
+
 ## 完了の条件
 
 変更を終える前に、次の2つを実行し、両方が成功することを確かめます。
