@@ -37,6 +37,7 @@ export const testLayer = (options: TestOptions = {}): Layer.Layer<AppServices | 
         created: [],
         failures: []
       })
+
       const requireWorkspace = options.workspace === false ? Effect.fail(new NoWorkspaceFolder()) : Effect.void
 
       return Layer.mergeAll(
@@ -48,7 +49,7 @@ export const testLayer = (options: TestOptions = {}): Layer.Layer<AppServices | 
             requireWorkspace.pipe(
               Effect.andThen(Ref.get(record)),
               Effect.map(({ files }) =>
-                [...files.keys()].filter((path) => path.startsWith(`${folder}/`)).map((path) => path.slice(folder.length + 1))
+                [...files.keys()].flatMap((path) => (path.startsWith(`${folder}/`) ? [path.slice(folder.length + 1)] : []))
               )
             ),
           write: (folder, fileName, content) =>
@@ -57,6 +58,7 @@ export const testLayer = (options: TestOptions = {}): Layer.Layer<AppServices | 
               Effect.andThen(
                 Ref.modify(record, (current) => {
                   const path = `${folder}/${fileName}`
+
                   return [path, { ...current, files: new Map(current.files).set(path, content) }]
                 })
               )

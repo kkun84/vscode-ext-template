@@ -44,6 +44,7 @@ describe("findSuppressions in TypeScript", () => {
       `/* ${MUTATOR} */\n`,
       `// ${STRYKER} next-line all\n`
     ]
+
     for (const input of inputs) {
       expect(findSuppressions(input, ".ts")).toHaveLength(1)
     }

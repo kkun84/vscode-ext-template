@@ -18,12 +18,14 @@ export const useTempDir = (prefix: string): TempDir => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true })
   })
+
   return {
     root: () => root,
     write: (relativePath, content = "") => {
       const full = join(root, relativePath)
       mkdirSync(dirname(full), { recursive: true })
       writeFileSync(full, content)
+
       return full
     }
   }

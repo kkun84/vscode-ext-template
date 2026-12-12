@@ -31,6 +31,7 @@ e2e/
   pages/         VS Codeの画面を操作するページオブジェクト
   *.spec.ts      E2Eのテスト
 scripts/         ビルド、パッケージ化、自作lint、初期化
+tools/oxlint/anti-slop/  上流から写したoxlintのプラグイン
 l10n/            実行時の文言の翻訳
 ```
 
@@ -164,6 +165,7 @@ VS Codeの実行ファイルは、環境変数`VSCODE_EXECUTABLE`があればそ
 ## 静的な検査
 
 - oxlintで、型を使うルールも含めて検査する
+- oxlintに、JSプラグインanti-slopを足す。npmのパッケージが無く、コードを写して使う前提のプラグインなので、`tools/oxlint/anti-slop/`に写して持つ。このディレクトリはlint、整形、fallow、テスト、ミューテーションテストの対象から外す
 - oxfmtで整形する
 - fallowで、層の境界、禁止した呼び出し、未使用のコード、循環参照、重複を検査する
 - rumdlでMarkdownを検査する

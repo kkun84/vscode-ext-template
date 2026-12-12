@@ -29,9 +29,11 @@ export const LoggerLive = Layer.unwrap(
           opened.dispose()
         })
     )
+
     const logger = Logger.make<unknown, void>((options) => {
       channel[methods[options.logLevel]](Logger.formatSimple.log(options))
     })
+
     return Logger.layer([logger])
   })
 )

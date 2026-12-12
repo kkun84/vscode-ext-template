@@ -6,6 +6,7 @@ import { DEFAULT_NOTES_FOLDER, NotesAuthor, NotesFolder } from "../../services/s
 /** 設定値をdecodeする。不正なら、拒んだ理由と値を警告としてログに残し、既定値を使う。 */
 const decodeSetting = <A>(key: string, schema: Schema.Codec<A>, fallback: A): Effect.Effect<A> => {
   const raw: unknown = vscode.workspace.getConfiguration("extTemplate").get(key)
+
   return Schema.decodeUnknownEffect(schema)(raw).pipe(
     Effect.catch((error) =>
       Effect.logWarning(`extTemplate.${key} is invalid. Using the default.`, String(error), raw).pipe(Effect.as(fallback))

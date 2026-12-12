@@ -6,11 +6,12 @@
 # - MD013(行の長さ):無効。日本語の文章では折り返しは表示側の仕事で、
 #   和文と英数字の間に空白を入れない規約と衝突するため。
 # - .ref/は読むだけの参考実装なので検査しない。
+# - tools/oxlint/anti-slop/は上流から写したコードなので検査しない。
 
 [global]
 flavor = "standard"
 respect_gitignore = true
-exclude = ["node_modules", "dist", "out", "coverage", ".mutator", ".ref", ".vscode-test", "test-results"]
+exclude = ["node_modules", "dist", "out", "coverage", ".mutator", ".ref", ".vscode-test", "test-results", "tools/oxlint/anti-slop"]
 
 [MD013]
 # 日本語の文章では行の長さは表示側の仕事。

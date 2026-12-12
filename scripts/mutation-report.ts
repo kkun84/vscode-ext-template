@@ -9,7 +9,8 @@
 // スコアは表示だけで、この判定には使わない。
 // 終了コードは、出したエラーの注釈の有無で決める（summarize）。
 
-import { Schema } from "effect"
+import { Option, Result, Schema } from "effect"
+import type { MutatorConfig } from "@mizchi/mutator"
 
 const MutantRecord = Schema.Struct({
   id: Schema.String,
@@ -86,40 +87,36 @@ export const formatAnnotation = (annotation: Annotation): string => {
     ...(annotation.line === undefined ? [] : [`line=${annotation.line}`]),
     `title=${escapeProperty(annotation.title)}`
   ]
+
   return `::${annotation.level} ${properties.join(",")}::${escapeData(annotation.message)}`
 }
 
 // テストのid（src/core/a.test.ts#suite > name）のファイル。
 const fileOfTest = (test: string): string => {
   const at = test.indexOf("#")
+
   return at === -1 ? test : test.slice(0, at)
 }
 
 interface Located {
   readonly key: string
   readonly change: string
-  readonly file?: string
-  readonly line?: number
+  readonly position: Pick<Annotation, "file" | "line">
 }
 
 const locate = (report: MutationReport, key: string): Located => {
   const found = Object.entries(report.files)
     .flatMap(([file, entry]) => entry.mutants.filter((mutant) => mutant.id === key).map((mutant) => ({ file, mutant })))
     .at(0)
+
   return found === undefined
-    ? { key, change: "" }
+    ? { key, change: "", position: {} }
     : {
         key,
         change: `（${found.mutant.mutatorName}で${found.mutant.replacement}に置き換え）`,
-        file: found.file,
-        line: found.mutant.location.start.line
+        position: { file: found.file, line: found.mutant.location.start.line }
       }
 }
-
-const position = (located: Located): Pick<Annotation, "file" | "line"> => ({
-  ...(located.file === undefined ? {} : { file: located.file }),
-  ...(located.line === undefined ? {} : { line: located.line })
-})
 
 const describeKillers = (killers: ReadonlyArray<string>): string =>
   killers.length === 0 ? "テスト" : killers.map((killer) => `「${killer}」`).join("、")
@@ -129,21 +126,23 @@ export const regressionAdvice = "mutator acceptで通さないでください。
 
 const regression = (report: MutationReport, finding: Finding): Annotation => {
   const located = locate(report, finding.key ?? "")
+
   return {
     level: "error",
     title: "テストが弱くなった",
     message: `変わっていないコードのミュータント${located.key}${located.change}を、前は${describeKillers(finding.previousKillers ?? [])}が検出していましたが、今はどのテストも検出しません。${regressionAdvice}`,
-    ...position(located)
+    ...located.position
   }
 }
 
 const gap = (report: MutationReport, finding: Finding): Annotation => {
   const located = locate(report, finding.key ?? "")
+
   return {
     level: "warning",
     title: "テストが検出できないミュータント",
     message: `ミュータント${located.key}${located.change}を、どのテストも検出しません。テストが足りないのか、コードが要らないのかを見直してください。どんな入力でも振る舞いが変わらない等価ミュータントだけは、mutator accept ${located.key} --reason <理由>で記録できます。`,
-    ...position(located)
+    ...located.position
   }
 }
 
@@ -158,6 +157,7 @@ const noKills = (finding: Finding): Annotation => ({
 const removedTest = (report: MutationReport, test: string): Annotation => {
   const file = fileOfTest(test)
   const renamed = (report.testChanges?.added ?? []).some((added) => fileOfTest(added) === file)
+
   return {
     level: "warning",
     title: renamed ? "テストを消したか、題名を変えた" : "テストを消した",
@@ -171,8 +171,7 @@ const removedTest = (report: MutationReport, test: string): Annotation => {
 const caveat = (warning: { readonly file?: string; readonly message: string }): Annotation => ({
   level: "warning",
   title: "ミューテーションテストの結果を疑わせる事情",
-  message: warning.message,
-  ...(warning.file === undefined ? {} : { file: warning.file })
+  ...warning
 })
 
 const unavailable: Annotation = {
@@ -197,17 +196,21 @@ export const reviewFindings = (report: MutationReport | undefined, path: string)
       ]
     }
   }
+
   const of = (kind: string): ReadonlyArray<Finding> => report.findings.filter((finding) => finding.kind === kind)
   const regressed = new Set(of("detectionRegression").map((finding) => finding.key))
   const regressions = of("detectionRegression").map((finding) => regression(report, finding))
+
   // テストを弱めて検出できなくなったミュータントは、上のエラーで知らせるので、警告を重ねない。
   const gaps = of("mutationGap")
     .filter((finding) => !regressed.has(finding.key))
     .map((finding) => gap(report, finding))
+
   const idle = of("newTestNoKills").map((finding) => noKills(finding))
   const caveats = (report.warnings ?? []).map((warning) => caveat(warning))
   const removed = (report.testChanges?.removed ?? []).map((test) => removedTest(report, test))
   const broken = report.comparison === "unavailable"
+
   return {
     lines: [
       ...[...(broken ? [unavailable] : []), ...regressions, ...idle, ...removed, ...caveats, ...gaps].map((annotation) =>
@@ -235,10 +238,12 @@ export interface Summary {
 export const summarize = (lines: ReadonlyArray<string>, counts?: MutatorCounts): Summary => {
   const errors = lines.filter((line) => line.startsWith("::error")).length
   const warnings = lines.filter((line) => line.startsWith("::warning")).length
+
   const detail =
     counts === undefined
       ? ""
       : `（うちmutatorの報告: テストが弱くなった箇所${counts.regressions}件、何も検出しない新しいテスト${counts.idle}件、テストが検出できないミュータント${counts.gaps}件、消したテスト${counts.removed}件）`
+
   return {
     line: `判定の結果: エラー${errors}件、警告${warnings}件${detail}。${errors > 0 ? "エラーがあるので失敗にします。" : "エラーはありません。"}`,
     exitCode: errors > 0 ? 1 : 0
@@ -275,11 +280,14 @@ export const reviewSkippedTests = (output: string): ReadonlyArray<string> =>
 // 変わると、テストを弱めずに判定を外せるファイル。機械では防ぎきれないので、人が確かめるように警告する。
 // mutatorの設定と等価ミュータントの記録は、検査する範囲を狭められる。
 const isMutatorSetting = (file: string): boolean => /^mutator\.config\.[^/]+$/u.test(file) || file === "mutator.accepted.json"
+
 // Vitestの設定と、setupFilesやglobalSetupは、expectを無力化するなどして、全部のテストを黙らせられる。
 const isTestSetting = (file: string, setupFiles: ReadonlySet<string>): boolean =>
   /^vitest\.config\.[^/]+$/u.test(file) || setupFiles.has(file)
+
 // TypeScriptの設定は、mutatorの型検査（CompileError）を通して、基準と今で同じミュータントを比べる対象から外せる。
 const isTypeScriptSetting = (file: string): boolean => /^tsconfig[^/]*\.json$/u.test(file)
+
 // 判定の仕組みそのものと、それを呼ぶ所。
 const isJudge = (file: string): boolean =>
   ["scripts/mutation-diff.ts", "scripts/mutation-report.ts", "package.json", "lefthook.yml"].includes(file) ||
@@ -294,6 +302,7 @@ const settingChange = (file: string, setupFiles: ReadonlySet<string>): Annotatio
       message: `${file}が変わりました。検査する範囲が狭まっていないか、動作の変わる壊し方を記録していないかを確かめてください。`
     }
   }
+
   if (isTestSetting(file, setupFiles)) {
     return {
       level: "warning",
@@ -302,6 +311,7 @@ const settingChange = (file: string, setupFiles: ReadonlySet<string>): Annotatio
       message: `${file}が変わりました。テストの設定と準備のファイルは、expectを無力化するなどして、テストを弱めずに判定を外せます。人が確かめてください。`
     }
   }
+
   if (isTypeScriptSetting(file)) {
     return {
       level: "warning",
@@ -310,6 +320,7 @@ const settingChange = (file: string, setupFiles: ReadonlySet<string>): Annotatio
       message: `${file}が変わりました。型の合わないミュータントはCompileErrorになって比べる対象から外れるので、検査する範囲が狭まっていないかを確かめてください。`
     }
   }
+
   if (isJudge(file)) {
     return {
       level: "warning",
@@ -318,6 +329,7 @@ const settingChange = (file: string, setupFiles: ReadonlySet<string>): Annotatio
       message: `${file}が変わりました。判定のスクリプトや、それを呼ぶ所（package.jsonのscripts、lefthook.yml、ワークフロー）を書き換えると、テストを弱めた変更を通せます。人が確かめてください。`
     }
   }
+
   return undefined
 }
 
@@ -330,8 +342,10 @@ export const reviewSettingChanges = (
   setupFiles: ReadonlyArray<string> = []
 ): ReadonlyArray<string> => {
   const setup = new Set(setupFiles)
+
   return changedFiles.flatMap((file) => {
     const annotation = settingChange(file, setup)
+
     return annotation === undefined ? [] : [formatAnnotation(annotation)]
   })
 }
@@ -339,6 +353,7 @@ export const reviewSettingChanges = (
 /** `before`にあって`after`に無いもの。並びは`before`のまま。 */
 export const missingFrom = (before: ReadonlyArray<string>, after: ReadonlyArray<string>): ReadonlyArray<string> => {
   const kept = new Set(after)
+
   return before.filter((file) => !kept.has(file))
 }
 
@@ -378,19 +393,22 @@ export interface Options {
 }
 
 /** mutation-diff.tsの引数を読む。知らない指定は黙って無視せず、理由を返す。 */
-export const parseOptions = (argv: ReadonlyArray<string>): Options | string => {
+export const parseOptions = (argv: ReadonlyArray<string>): Result.Result<Options, string> => {
   const unknown = argv.filter((arg) => arg.startsWith("-") && arg !== "--skip-without-base")
   const refs = argv.filter((arg) => !arg.startsWith("-"))
+
   if (unknown.length > 0) {
-    return `知らない指定です: ${unknown.join(" ")}`
+    return Result.fail(`知らない指定です: ${unknown.join(" ")}`)
   }
+
   if (refs.length > 1) {
-    return `基準のrefは1つだけ指定できます: ${refs.join(" ")}`
+    return Result.fail(`基準のrefは1つだけ指定できます: ${refs.join(" ")}`)
   }
-  return {
+
+  return Result.succeed({
     ref: refs[0] ?? "origin/main",
     skipWithoutBase: argv.includes("--skip-without-base")
-  }
+  })
 }
 
 // 差分の実行で選ばれないミュータントの確かめ。
@@ -412,6 +430,7 @@ export const parseOptions = (argv: ReadonlyArray<string>): Options | string => {
 // を問わずに選ぶと、関係の無い変更でもほぼ全件を実行し直すことになる。
 
 const UNDETECTED: ReadonlySet<string> = new Set(["Survived", "NoCoverage"])
+
 // 実行し直した結果のうち、検出とみなすもの。mutatorのsrc/status.tsのisDetected（Killed、Timeout、RuntimeError）に、
 // CompileErrorを足す。前はKilledだったミュータントが、ソースの型の変更でコンパイルできなくなることがあり、
 // そのときもテストは弱くなっていない。
@@ -427,23 +446,31 @@ export interface SnapshotRow {
   readonly matrix: boolean
 }
 
-const SnapshotRows = Schema.Struct({ rows: Schema.Array(Schema.Array(Schema.Unknown)) })
+const SnapshotRows = Schema.fromJsonString(Schema.Struct({ rows: Schema.Array(Schema.Array(Schema.Unknown)) }))
 
-/** mutatorのsnapshotの行を読む。行の形はnode_modules/@mizchi/mutator/src/snapshot.tsのRow。 */
-export const snapshotRows = (snapshot: unknown): ReadonlyMap<string, SnapshotRow> =>
+// 0番目がミュータントのキー、3番目が関数の中身のハッシュ、4番目が状態。9番目が1なら--kill-matrixで実行した「検出した」。
+const decodeSnapshotRow = Schema.decodeUnknownOption(
+  Schema.TupleWithRest(Schema.Tuple([Schema.String, Schema.Unknown, Schema.Unknown, Schema.String, Schema.String]), [Schema.Unknown])
+)
+
+/** mutatorのsnapshot（`json`はsnapshot.jsonの中身）の行を読む。行の形はnode_modules/@mizchi/mutator/src/snapshot.tsのRow。 */
+export const snapshotRows = (json: string): ReadonlyMap<string, SnapshotRow> =>
   new Map(
-    Schema.decodeUnknownSync(SnapshotRows)(snapshot).rows.flatMap((row) =>
-      typeof row[0] === "string" && typeof row[3] === "string" && typeof row[4] === "string"
-        ? [[row[0], { scopeHash: row[3], status: row[4], matrix: row[9] === 1 }] as const]
-        : []
+    Schema.decodeSync(SnapshotRows)(json).rows.flatMap((row) =>
+      Option.match(decodeSnapshotRow(row), {
+        onNone: () => [],
+        onSome: (fields) => [[fields[0], { scopeHash: fields[3], status: fields[4], matrix: fields[9] === 1 }] as const]
+      })
     )
   )
 
-const SnapshotDeps = Schema.Struct({ deps: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))) })
+const SnapshotDeps = Schema.fromJsonString(
+  Schema.Struct({ deps: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))) })
+)
 
-/** mutatorのsnapshotから、テストファイルごとに読み込んだファイルを読む。 */
-export const snapshotDeps = (snapshot: unknown): ReadonlyMap<string, ReadonlyArray<string>> =>
-  new Map(Object.entries(Schema.decodeUnknownSync(SnapshotDeps)(snapshot).deps ?? {}))
+/** mutatorのsnapshot（`json`はsnapshot.jsonの中身）から、テストファイルごとに読み込んだファイルを読む。 */
+export const snapshotDeps = (json: string): ReadonlyMap<string, ReadonlyArray<string>> =>
+  new Map(Object.entries(Schema.decodeSync(SnapshotDeps)(json).deps ?? {}))
 
 /**
  * 変わったテストかを返す関数。`changedFiles`は分岐点からの差分のファイル（根からのパス）、`deps`は基準と
@@ -460,9 +487,12 @@ export const touchedTests = (
     ...(current?.testChanges?.removed ?? []),
     ...(current?.selectionReasons ?? []).flatMap((reason) => reason.tests)
   ])
+
   const changed = new Set(changedFiles)
+
   return (test) => {
     const file = fileOfTest(test)
+
     return named.has(test) || changed.has(file) || deps.some((map) => (map.get(file) ?? []).some((dep) => changed.has(dep)))
   }
 }
@@ -476,21 +506,21 @@ export const unselectedCandidates = (
   touched: (test: string) => boolean
 ): ReadonlyArray<string> => {
   const reported = new Set(current.findings.filter((finding) => finding.kind === "detectionRegression").map((finding) => finding.key))
-  return [...mutants(base).values()]
-    .filter((mutant) => {
-      const before = baseRows.get(mutant.id)
-      const now = currentRows.get(mutant.id)
-      return (
-        mutant.status === "Killed" &&
-        mutant.killedBy.some((test) => touched(test)) &&
-        before !== undefined &&
-        now !== undefined &&
-        before.scopeHash === now.scopeHash &&
-        !(now.status === "Killed" && now.matrix) &&
-        !reported.has(mutant.id)
-      )
-    })
-    .map((mutant) => mutant.id)
+
+  return [...mutants(base).values()].flatMap((mutant) => {
+    const before = baseRows.get(mutant.id)
+    const now = currentRows.get(mutant.id)
+
+    return mutant.status === "Killed" &&
+      mutant.killedBy.some((test) => touched(test)) &&
+      before !== undefined &&
+      now !== undefined &&
+      before.scopeHash === now.scopeHash &&
+      !(now.status === "Killed" && now.matrix) &&
+      !reported.has(mutant.id)
+      ? [mutant.id]
+      : []
+  })
 }
 
 /**
@@ -500,12 +530,16 @@ export const unselectedCandidates = (
 export const reviewUnselected = (base: MutationReport, keys: ReadonlyArray<string>, rerun: MutationReport): ReadonlyArray<string> => {
   const before = mutants(base)
   const after = mutants(rerun)
+
   return keys.flatMap((key) => {
     const status = after.get(key)?.status
+
     if (status !== undefined && DETECTED_ON_RERUN.has(status)) {
       return []
     }
+
     const located = locate(base, key)
+
     return [
       formatAnnotation(
         status !== undefined && UNDETECTED.has(status)
@@ -513,13 +547,13 @@ export const reviewUnselected = (base: MutationReport, keys: ReadonlyArray<strin
               level: "error",
               title: "テストが弱くなった",
               message: `変わっていないコードのミュータント${key}${located.change}を、前は${describeKillers(before.get(key)?.killedBy ?? [])}が検出していましたが、差分の実行で選ばれなかったため実行し直すと、どのテストも検出しませんでした。${regressionAdvice}`,
-              ...position(located)
+              ...located.position
             }
           : {
               level: "error",
               title: "実行し直しの結果が想定外",
               message: `ミュータント${key}を実行し直した結果が「${status ?? "結果なし"}」でした。テストが弱くなったかを確かめられないので失敗にします。`,
-              ...position(located)
+              ...located.position
             }
       )
     ]
@@ -533,6 +567,7 @@ const NOT_RUN = /^not run: (?<detail>.+)$/mu
 /** 差分の実行で、実行しなかったミュータントがあれば失敗にする。 */
 export const reviewNotRun = (output: string): ReadonlyArray<string> => {
   const detail = NOT_RUN.exec(output)?.groups?.["detail"]
+
   return detail === undefined
     ? []
     : [
@@ -562,8 +597,9 @@ const RUN_LIMITS: ReadonlyArray<readonly [string, string]> = [
 ]
 
 /** mutatorの設定に、判定と合わない項目があれば失敗にする。`config`は読み込んだ設定、`path`はそのファイル。 */
-export const reviewRunLimits = (config: object | undefined, path: string): ReadonlyArray<string> => {
+export const reviewRunLimits = (config: MutatorConfig | undefined, path: string): ReadonlyArray<string> => {
   const found = RUN_LIMITS.filter(([key]) => config !== undefined && Object.hasOwn(config, key))
+
   return found.length === 0
     ? []
     : [
@@ -578,7 +614,7 @@ export const reviewRunLimits = (config: object | undefined, path: string): Reado
 
 /** 実行しなかったミュータント（Pending）のキー。基準の全件が途中で打ち切られていないかを見る。 */
 export const pendingKeys = (report: MutationReport): ReadonlyArray<string> =>
-  [...mutants(report).values()].filter((mutant) => mutant.status === "Pending").map((mutant) => mutant.id)
+  [...mutants(report).values()].flatMap((mutant) => (mutant.status === "Pending" ? [mutant.id] : []))
 
 // 警告に並べるミュータントの数。設定で種類ごと外すと数百件になりうる。
 const LISTED = 5
@@ -598,8 +634,10 @@ export const recheckTargets = (
   touched: (test: string) => boolean
 ): ReadonlyArray<string> => {
   const records = mutants(original)
+
   return candidates.filter((key) => {
     const record = records.get(key)
+
     return record !== undefined && record.status === "Killed" && record.killedBy.some((test) => touched(test))
   })
 }
@@ -623,6 +661,7 @@ const judgeOriginal = (record: MutantRecord | undefined): DroppedVerdict => {
   if (record === undefined || record.status === "Pending") {
     return { kind: "unknown", where: "基準のコミットで分岐点の設定のまま", status: record?.status }
   }
+
   return record.status === "Killed" ? { kind: "hidden" } : { kind: "notDropped" }
 }
 
@@ -631,10 +670,13 @@ const judgeRecheck = (key: string, recheck: Recheck | undefined, rechecked: Read
   if (recheck !== undefined && !recheck.listed.has(key)) {
     return { kind: "changedSource" }
   }
+
   const status = rechecked.get(key)?.status
+
   if (status !== undefined && DETECTED_ON_RERUN.has(status)) {
     return { kind: "hidden" }
   }
+
   return status !== undefined && UNDETECTED.has(status)
     ? { kind: "weakened" }
     : { kind: "unknown", where: "今の作業ツリーで分岐点の設定のまま", status }
@@ -656,22 +698,27 @@ export const reviewDroppedMutants = (
   const records = mutants(original)
   const rechecked = recheck?.report === undefined ? new Map<string, MutantRecord>() : mutants(recheck.report)
   const targets = new Set(recheckTargets(original, candidates, touched))
+
   const unknown = (key: string, where: string, status: string | undefined): string =>
     formatAnnotation({
       level: "error",
       title: "設定で外れたミュータントを確かめられなかった",
       message: `設定で比べる対象から外れたミュータント${key}を、${where}実行し直した結果が「${status ?? "結果なし"}」でした。テストが弱くなったかを確かめられないので失敗にします。${splitAdvice}`,
-      ...position(locate(original, key))
+      ...locate(original, key).position
     })
+
   const errors: Array<string> = []
   const hidden: Array<string> = []
   const changedSource: Array<string> = []
+
   for (const key of candidates) {
     const record = records.get(key)
+
     const verdict =
       record === undefined || record.status === "Pending" || record.status !== "Killed" || !targets.has(key)
         ? judgeOriginal(record)
         : judgeRecheck(key, recheck, rechecked)
+
     if (verdict.kind === "unknown") {
       errors.push(unknown(key, verdict.where, verdict.status))
     } else if (verdict.kind === "weakened" && record !== undefined) {
@@ -681,7 +728,7 @@ export const reviewDroppedMutants = (
           level: "error",
           title: "テストを弱めて、設定で比べる対象から外した",
           message: `ミュータント${key}${located.change}は、分岐点の設定では${describeKillers(record.killedBy.filter((test) => touched(test)))}が検出していましたが、今の設定では比べる対象から外れています。今の作業ツリーを分岐点の設定のまま実行し直すと、どのテストも検出しませんでした。${regressionAdvice}${splitAdvice}`,
-          ...position(located)
+          ...located.position
         })
       )
     } else if (verdict.kind === "hidden") {
@@ -690,6 +737,7 @@ export const reviewDroppedMutants = (
       changedSource.push(key)
     }
   }
+
   return [
     ...errors,
     ...(hidden.length === 0

@@ -14,8 +14,10 @@ const packageManager = asString(manifest["packageManager"])
 const expectedPnpm = packageManager.startsWith("pnpm@") ? packageManager.slice("pnpm@".length) : ""
 
 const found = spawnSync("pnpm", ["--version"], { encoding: "utf8", shell: process.platform === "win32" })
+
 // pnpmが設定の案内などを同じ標準出力に書くことがあるので、版の形をした行だけを拾う。
 const versionLine = /^\d+\.\d+\.\d+$/
+
 const foundPnpm = found.stdout
   .split("\n")
   .map((line) => line.trim())

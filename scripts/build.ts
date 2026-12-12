@@ -23,6 +23,7 @@ const path = (relative: string): string => fileURLToPath(new URL(`../${relative}
 
 const bundle = async (target: Target): Promise<void> => {
   const build = await rolldown({ input: path(target.input), platform: target.platform, external: ["vscode"], logLevel: "warn" })
+
   try {
     const { output } = await build.generate({ format: target.format, minify: true, comments: { legal: false }, codeSplitting: false })
     await mkdir(path(target.output.replace(/\/[^/]+$/u, "")), { recursive: true })
@@ -33,4 +34,5 @@ const bundle = async (target: Target): Promise<void> => {
 }
 
 await rm(path("dist"), { recursive: true, force: true })
+
 await Promise.all(targets.map((target) => bundle(target)))

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { Schema } from "effect"
+import { Result, Schema } from "effect"
 import { describe, expect, it } from "vitest"
 import {
   formatAnnotation,
@@ -34,7 +34,7 @@ const decode = Schema.decodeUnknownSync(MutationReport)
 
 // mutator 0.4.5が実際に書いたレポートの抜粋。テストを1つ弱め、何も確かめないテストを1つ足して、
 // pnpm mutation:diffで作った。判定に使わない項目（sourceなど）とミュータントは省いた。
-const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8"))
+const fixture = (name: string): MutationReport => decode(JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8")))
 
 const mutant = (id: string, line: number, status = "Killed", killedBy: ReadonlyArray<string> = []) => ({
   id,
@@ -56,7 +56,7 @@ const report = (findings: MutationReport["findings"], comparison: MutationReport
 
 describe("mutator 0.4.5の実物のレポート", () => {
   it("テストを弱めた変更を行に付けたエラーにし、何も検出しない新しいテストを警告にして失敗する", () => {
-    const review = reviewFindings(decode(fixture("mutation-report-weakened.json")), "mutation.json")
+    const review = reviewFindings(fixture("mutation-report-weakened.json"), "mutation.json")
     expect(review.lines).toEqual([
       `::error file=src/core/note.ts,line=24,title=テストが弱くなった::変わっていないコードのミュータントlri4646151（StringLiteralで""に置き換え）を、前は「src/core/note.test.ts#formatDate > 年が3桁なら0で埋める」が検出していましたが、今はどのテストも検出しません。${regressionAdvice}`,
       "::warning title=何も検出しない新しいテスト::「src/core/note.test.ts#呼ぶだけ > 何も確かめない」は、どのミュータントも検出しません。振る舞いを確かめるアサーションがあるかを見直してください。"
@@ -68,7 +68,7 @@ describe("mutator 0.4.5の実物のレポート", () => {
   })
 
   it("変更の無いときは、何も出さずに成功する", () => {
-    const review = reviewFindings(decode(fixture("mutation-report-unchanged.json")), "mutation.json")
+    const review = reviewFindings(fixture("mutation-report-unchanged.json"), "mutation.json")
     expect(review).toEqual({ lines: [], counts: { regressions: 0, idle: 0, gaps: 0, removed: 0 } })
     expect(summarize(review.lines, review.counts).exitCode).toBe(0)
   })
@@ -98,6 +98,7 @@ describe("reviewFindings", () => {
       ]),
       "mutation.json"
     )
+
     expect(review.lines.slice(0, 2)).toEqual([
       `::error title=テストが弱くなった::変わっていないコードのミュータントgoneを、前はテストが検出していましたが、今はどのテストも検出しません。${regressionAdvice}`,
       `::error file=src/core/note.ts,line=24,title=テストが弱くなった::変わっていないコードのミュータントweak（StringLiteralで""に置き換え）を、前は「a.test.ts#一」、「a.test.ts#二」が検出していましたが、今はどのテストも検出しません。${regressionAdvice}`
@@ -126,6 +127,7 @@ describe("reviewFindings", () => {
       ]),
       "mutation.json"
     )
+
     expect(review.lines.filter((line) => line.startsWith("::warning"))).toEqual([
       '::warning file=src/core/note.ts,line=3,title=テストが検出できないミュータント::ミュータントother（StringLiteralで""に置き換え）を、どのテストも検出しません。テストが足りないのか、コードが要らないのかを見直してください。どんな入力でも振る舞いが変わらない等価ミュータントだけは、mutator accept other --reason <理由>で記録できます。'
     ])
@@ -172,6 +174,7 @@ describe("reviewFindingsの消したテスト", () => {
       },
       "mutation.json"
     )
+
     expect(review.lines).toEqual([
       "::warning file=src/core/note.test.ts,title=テストを消した::「src/core/note.test.ts#消した」を消しました。他のテストが同じミュータントを検出していれば、失敗にはしません。意図した削除かを、人が確かめてください。",
       "::warning file=src/core/word.test.ts,title=テストを消したか、題名を変えた::「src/core/word.test.ts#古い題名」を消しました。同じファイルにテストを足しているので、題名を変えただけかもしれません。題名を変えただけなら、そのままでかまいません。他のテストが同じミュータントを検出していれば、失敗にはしません。意図した削除かを、人が確かめてください。"
@@ -186,12 +189,14 @@ describe("reviewFindingsの消したテスト", () => {
 describe("summarize", () => {
   it("判定が自分で出したエラーも数え、エラーが1件でもあれば失敗にする", () => {
     const review = reviewFindings(report([]), "mutation.json")
+
     const lines = [
       ...reviewDroppedTests(["src/core/note.test.ts"]),
       ...reviewNotRun("not run: 3 over the time budget (--time-budget)\n"),
       ...reviewSettingChanges(["mutator.config.json"]),
       ...review.lines
     ]
+
     expect(summarize(lines, review.counts)).toEqual({
       line: "判定の結果: エラー2件、警告1件（うちmutatorの報告: テストが弱くなった箇所0件、何も検出しない新しいテスト0件、テストが検出できないミュータント0件、消したテスト0件）。エラーがあるので失敗にします。",
       exitCode: 1
@@ -223,6 +228,7 @@ describe("reviewSkippedTests", () => {
       "warning: src/core/note.test.ts:39 skips a test in the change, so it checks nothing: 飛ばしたテストの行",
       "report written to .mutator/report"
     ].join("\n")
+
     expect(reviewSkippedTests(output)).toEqual([
       "::warning file=src/core/note.test.ts,line=39,title=飛ばしたテスト::変更の中でテストを飛ばしています（飛ばしたテストの行）。飛ばしたテストは何も確かめません。"
     ])
@@ -246,6 +252,7 @@ describe("isEnvironmentFile", () => {
       "package.json.bak",
       "src"
     ]
+
     expect(names.filter((name) => isEnvironmentFile(name))).toEqual([
       "package.json",
       "pnpm-lock.yaml",
@@ -354,14 +361,14 @@ describe("reviewUnreadableReport", () => {
 
 describe("parseOptions", () => {
   it("基準のrefと指定を読む", () => {
-    expect(parseOptions([])).toEqual({ ref: "origin/main", skipWithoutBase: false })
-    expect(parseOptions(["origin/dev"])).toEqual({ ref: "origin/dev", skipWithoutBase: false })
-    expect(parseOptions(["--skip-without-base"])).toEqual({ ref: "origin/main", skipWithoutBase: true })
+    expect(parseOptions([])).toEqual(Result.succeed({ ref: "origin/main", skipWithoutBase: false }))
+    expect(parseOptions(["origin/dev"])).toEqual(Result.succeed({ ref: "origin/dev", skipWithoutBase: false }))
+    expect(parseOptions(["--skip-without-base"])).toEqual(Result.succeed({ ref: "origin/main", skipWithoutBase: true }))
   })
 
   it("知らない指定と、2つ以上のrefは、黙って無視せずに理由を返す", () => {
-    expect(parseOptions(["--kill-matrix"])).toBe("知らない指定です: --kill-matrix")
-    expect(parseOptions(["origin/main", "origin/dev"])).toBe("基準のrefは1つだけ指定できます: origin/main origin/dev")
+    expect(parseOptions(["--kill-matrix"])).toEqual(Result.fail("知らない指定です: --kill-matrix"))
+    expect(parseOptions(["origin/main", "origin/dev"])).toEqual(Result.fail("基準のrefは1つだけ指定できます: origin/main origin/dev"))
   })
 })
 
@@ -369,14 +376,17 @@ const row = (status: string, matrix = false, scopeHash = "h") => ({ scopeHash, s
 
 describe("差分の実行で選ばれないミュータントの確かめ", () => {
   const killer = "src/core/word.test.ts#単語 > 英小文字だけなら単語"
+
   const base = {
     ...report([]),
     files: {
       "src/core/word.ts": { mutants: [mutant("top", 1, "Killed", [killer]), mutant("other", 2, "Killed", ["src/a.test.ts#変えていない"])] }
     }
   }
+
   const current = report([])
   const touched = (test: string): boolean => test === killer
+
   const baseRows = new Map([
     ["top", row("Killed")],
     ["other", row("Killed")]
@@ -506,6 +516,7 @@ describe("pendingKeys", () => {
 
 describe("reviewDroppedMutants", () => {
   const killer = "src/core/word.test.ts#単語"
+
   const original = {
     ...report([]),
     files: {
@@ -520,7 +531,9 @@ describe("reviewDroppedMutants", () => {
       }
     }
   }
+
   const touched = (test: string): boolean => test === killer
+
   const now = (status: string) => ({
     listed: new Set(["weak"]),
     report: { ...report([]), files: { "src/core/word.ts": { mutants: [mutant("weak", 1, status)] } } }
@@ -584,14 +597,16 @@ describe("reviewDroppedMutants", () => {
 describe("snapshotRows", () => {
   it("snapshotの行から、関数の中身のハッシュと状態と--kill-matrixの印を読む", () => {
     expect(
-      snapshotRows({
-        format: 2,
-        rows: [
-          ["a", 0, 4, "h1", "Killed", [], [], 1.5, 0, 1],
-          ["b", 0, 4, "h2", "Survived", [], []],
-          [1, 2]
-        ]
-      })
+      snapshotRows(
+        JSON.stringify({
+          format: 2,
+          rows: [
+            ["a", 0, 4, "h1", "Killed", [], [], 1.5, 0, 1],
+            ["b", 0, 4, "h2", "Survived", [], []],
+            [1, 2]
+          ]
+        })
+      )
     ).toEqual(
       new Map([
         ["a", { scopeHash: "h1", status: "Killed", matrix: true }],
@@ -608,7 +623,8 @@ describe("touchedTests", () => {
       testChanges: { added: [], changed: ["src/a.test.ts#変えた"], removed: ["src/gone.test.ts#消した"] },
       selectionReasons: [{ key: "k", tests: ["src/b.test.ts#選んだ"] }]
     }
-    const deps = snapshotDeps({ deps: { "src/core/word.test.ts": ["src/core/word.ts", "src/testing/expect-word.ts"] } })
+
+    const deps = snapshotDeps(JSON.stringify({ deps: { "src/core/word.test.ts": ["src/core/word.ts", "src/testing/expect-word.ts"] } }))
     const touchedBy = touchedTests(withChanges, ["src/testing/expect-word.ts", "src/c.test.ts"], [new Map(), deps])
     expect(
       [
@@ -628,6 +644,6 @@ describe("touchedTests", () => {
       "src/c.test.ts#ファイルが変わった"
     ])
     expect(touchedTests(undefined, [], [])("src/a.test.ts#a")).toBe(false)
-    expect(snapshotDeps({ rows: [] })).toEqual(new Map())
+    expect(snapshotDeps(JSON.stringify({ rows: [] }))).toEqual(new Map())
   })
 })

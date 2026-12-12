@@ -4,11 +4,11 @@
 // 確かめるためのworkspaceのパスだけ。準備はsettings、files、openFolderのオプションで行う。
 import { test as base } from "@playwright/test"
 import { Workbench } from "./pages/workbench.ts"
-import { launch, type Editor, type ExtensionKind } from "./vscode.ts"
+import { launch, type Editor, type ExtensionKind, type SettingValue } from "./vscode.ts"
 
 interface Options {
   readonly extensionKind: ExtensionKind
-  readonly settings: Readonly<Record<string, unknown>>
+  readonly settings: Readonly<Record<string, SettingValue>>
   readonly files: Readonly<Record<string, string>>
   readonly openFolder: boolean
 }

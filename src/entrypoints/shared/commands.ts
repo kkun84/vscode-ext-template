@@ -30,16 +30,21 @@ const defineCommand = <A, E extends CommandError>(
         Effect.gen(function* () {
           const notifier = yield* Notifier
           const failure = Cause.findErrorOption(cause)
+
           if (Option.isSome(failure)) {
             yield* Effect.logWarning(`${id} failed`, failure.value)
+
             return yield* notifier.failed(failure.value)
           }
+
           yield* Effect.logError(`${id} failed unexpectedly`, Cause.pretty(cause))
+
           return yield* notifier.failed(new UnexpectedFailure({ command: id }))
         })
       ),
       Effect.asVoid
     )
+
   return {
     id,
     register: (runtime) => vscode.commands.registerCommand(id, (raw: unknown) => runtime.runPromise(execute(raw)))

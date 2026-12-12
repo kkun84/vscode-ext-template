@@ -7,6 +7,7 @@ import { WorkspaceFiles } from "../../services/ports.ts"
 
 const root = Effect.suspend(() => {
   const folder = vscode.workspace.workspaceFolders?.[0]
+
   return folder === undefined ? Effect.fail(new NoWorkspaceFolder()) : Effect.succeed(folder.uri)
 })
 
@@ -19,13 +20,16 @@ const exists = (uri: vscode.Uri): Effect.Effect<boolean> =>
 const list = (folder: string) =>
   Effect.gen(function* () {
     const directory = vscode.Uri.joinPath(yield* root, folder)
+
     if (!(yield* exists(directory))) {
       return []
     }
+
     const entries = yield* Effect.tryPromise({
       try: () => Promise.resolve(vscode.workspace.fs.readDirectory(directory)),
       catch: (error) => new NotesFolderReadFailed({ folder, detail: String(error) })
     })
+
     return entries.map(([name]) => name)
   })
 
@@ -37,6 +41,7 @@ const write = (folder: string, fileName: string, content: string) =>
       try: () => Promise.resolve(vscode.workspace.fs.writeFile(file, new TextEncoder().encode(content))),
       catch: (error) => new NoteWriteFailed({ fileName, detail: String(error) })
     })
+
     return vscode.workspace.asRelativePath(file, false)
   })
 

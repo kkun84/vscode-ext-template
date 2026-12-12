@@ -49,6 +49,14 @@ Effect v4で書くVS Code拡張機能の雛形です。設計は[docs/design.md]
 - `pnpm-workspace.yaml`の供給網対策の設定を緩めてはいけません。コマンドの引数で上書きすることも禁止です。インストールが通らないときは、緩めずに報告します。
 - 依存関係は版を完全に固定します。
 
+## oxlintのプラグインanti-slop
+
+`tools/oxlint/anti-slop/`は、[dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop)のコミット`63dbb09f73438e550a6991dc6d778f979ffbf183`から写したoxlintのプラグインです。npmのパッケージではなく、このリポジトリのコードとして持ちます。
+
+- ルールを直すときは、このディレクトリを直接書き換え、変えたところを[UPSTREAM.md](tools/oxlint/anti-slop/UPSTREAM.md)に書きます。
+- 上流を取り込む手順はUPSTREAM.mdにあります。取り込んだら、こことUPSTREAM.mdのコミットを書き換えます。
+- `@oxlint/plugins`は、`oxlint`と同じ版にします。
+
 ## テスト
 
 - 単体テストと結合テストはVitestで、`src`の各ファイルの隣に置きます。サービスのテストは`src/layers/test`の層を使います。

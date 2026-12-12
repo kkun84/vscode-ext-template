@@ -4,5 +4,5 @@
   "semi": false,
   "trailingComma": "none",
   "arrowParens": "always",
-  "ignorePatterns": ["pnpm-lock.yaml", ".ref/**"]
+  "ignorePatterns": ["pnpm-lock.yaml", ".ref/**", "tools/oxlint/anti-slop/**"]
 }

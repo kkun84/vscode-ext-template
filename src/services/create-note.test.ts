@@ -12,10 +12,11 @@ const run = (options: TestOptions, args?: CreateNoteArguments) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOON)
     const exit = yield* Effect.exit(createNote(args))
+
     return { exit, record: yield* (yield* TestRecorder).read }
   }).pipe(Effect.provide(testLayer(options)))
 
-const failureOf = (exit: Exit.Exit<unknown, unknown>): unknown =>
+const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
   Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined
 
 const body = (options: TestOptions) => run(options).pipe(Effect.map(({ record }) => record.files.get("notes/2024-01-05-test-note.md")))

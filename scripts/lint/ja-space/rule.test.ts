@@ -48,6 +48,7 @@ describe("detectJaSpace", () => {
     const [violation] = detectJaSpace(`line\n日本語${SP}URL`, {
       mode: "plain"
     })
+
     expect(violation?.line).toBe(2)
     expect(violation?.column).toBe(4)
   })
@@ -240,6 +241,7 @@ describe("fixJaSpace", () => {
     const once = fixJaSpace(`日本語${SP}URL${SP}と${SP}WXT`, {
       mode: "plain"
     }).fixed
+
     const twice = fixJaSpace(once, { mode: "plain" }).fixed
     expect(twice).toBe(once)
   })

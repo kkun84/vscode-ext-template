@@ -15,6 +15,7 @@ export interface CreateNoteArguments {
  */
 export const createNote = Effect.fn("createNote")(function* (args: CreateNoteArguments | undefined) {
   const title = args === undefined ? yield* (yield* TitlePrompt).ask : Option.some(args.title)
+
   if (Option.isNone(title)) {
     return Option.none<string>()
   }
@@ -30,5 +31,6 @@ export const createNote = Effect.fn("createNote")(function* (args: CreateNoteArg
 
   yield* files.open(relativePath)
   yield* (yield* Notifier).noteCreated(relativePath)
+
   return Option.some(relativePath)
 }) satisfies (args: CreateNoteArguments | undefined) => Effect.Effect<Option.Option<string>, CreateNoteError, unknown>

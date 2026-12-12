@@ -48,7 +48,7 @@ import { loadConfig } from "@mizchi/mutator"
 // 版を上げて形が変わればpnpm typecheckと自己検査（mutation-diff-selftest.ts）が落ちる。
 import { parseCli, resolveValues } from "../node_modules/@mizchi/mutator/dist/options.js"
 import { listMutants } from "../node_modules/@mizchi/mutator/dist/run.js"
-import { Schema } from "effect"
+import { Result, Schema } from "effect"
 import { resolveConfig } from "vitest/node"
 import {
   isEnvironmentFile,
@@ -84,6 +84,7 @@ const root = resolve(import.meta.dirname, "..")
 const reportPath = ".mutator/report/mutation.json"
 const mutatorCli = (directory: string): string => join(directory, "node_modules/@mizchi/mutator/dist/cli.js")
 const vitestCli = (directory: string): string => join(directory, "node_modules/vitest/vitest.mjs")
+
 // 分岐点の設定ファイルを、基準のworktreeの中で今の設定に入れ替える前に写しておく場所。
 const BASE_CONFIG_DIR = ".mutation-base-config"
 
@@ -117,10 +118,12 @@ const run = (command: string, args: ReadonlyArray<string>, cwd: string): Result 
     env: { ...process.env, GITHUB_ACTIONS: "" },
     shell: command === "pnpm" && process.platform === "win32"
   })
+
   // mutatorはシグナルを受けると、自分で後片付けをして128+シグナル番号で終わる。
   if (result.signal !== null || (result.status !== null && SIGNAL_EXITS.has(result.status))) {
     throw new Interrupted(result.signal ?? String(result.status))
   }
+
   return { ok: result.status === 0, output: `${result.stdout ?? ""}${result.stderr ?? ""}` }
 }
 
@@ -129,6 +132,7 @@ const git = (...args: ReadonlyArray<string>): Result => run("git", args, root)
 // pnpm runから呼ばれたときは、同じpnpmを使う。
 const pnpm = (args: ReadonlyArray<string>, cwd: string): Result => {
   const execPath = process.env["npm_execpath"]
+
   return execPath !== undefined && /\.[cm]?js$/u.test(execPath) ? run(process.execPath, [execPath, ...args], cwd) : run("pnpm", args, cwd)
 }
 
@@ -159,8 +163,14 @@ const vitestFiles = async (
   directory = root
 ): Promise<{ readonly configFile: ReadonlyArray<string>; readonly setupFiles: ReadonlyArray<string> }> => {
   const config = Schema.decodeUnknownSync(VitestFiles)(await resolveConfig({ root: directory, watch: false }))
+
   const pick = (files: ReadonlyArray<string>): ReadonlyArray<string> =>
-    files.map((file) => fromRoot(file, directory)).filter((file) => insideRoot(file) && existsSync(join(directory, file)))
+    files.flatMap((file) => {
+      const relativeFile = fromRoot(file, directory)
+
+      return insideRoot(relativeFile) && existsSync(join(directory, relativeFile)) ? [relativeFile] : []
+    })
+
   return {
     configFile: pick(config.configFile === undefined ? [] : [config.configFile]),
     setupFiles: pick([config.test?.setupFiles ?? [], config.test?.globalSetup ?? []].flat())
@@ -174,6 +184,7 @@ class BaselineFailure extends Error {}
 /** Vitestが集めるテストファイル（根からのパス）。`config`を渡すと、その設定で今の作業ツリーから集める。 */
 const collectedTests = (directory: string, temporary: string, config?: string): ReadonlyArray<string> => {
   const output = join(temporary, `tests-${config === undefined ? "now" : "base"}.json`)
+
   const listed = run(
     process.execPath,
     [
@@ -187,12 +198,14 @@ const collectedTests = (directory: string, temporary: string, config?: string): 
     ],
     directory
   )
+
   if (!listed.ok) {
     say(tail(listed.output))
     throw new BaselineFailure(
       `${config === undefined ? "今" : "分岐点"}のVitestの設定で、テストファイルを集められませんでした（上の出力）。`
     )
   }
+
   return Schema.decodeUnknownSync(TestList)(JSON.parse(readFileSync(output, "utf8"))).map((entry) => fromRoot(entry.file))
 }
 
@@ -203,6 +216,7 @@ const DEFAULT_EXCLUDE = ["**/node_modules/**", "**/*.d.ts", "**/*.{test,spec}.*"
 
 const mutatedSources = async (directory: string, file?: string): Promise<ReadonlyArray<string>> => {
   const config = (await loadConfig(directory, file))?.config
+
   return globSync([...(config?.include ?? DEFAULT_INCLUDE)], { cwd: root, exclude: [...DEFAULT_EXCLUDE, ...(config?.exclude ?? [])] })
     .map((path) => fromRoot(path))
     .toSorted()
@@ -213,10 +227,16 @@ interface Scope {
   readonly baseSources: ReadonlyArray<string>
 }
 
-const loadReport = (path: string): { readonly report?: MutationReport; readonly error?: string } => {
+interface LoadedReport {
+  readonly report?: MutationReport
+  readonly error?: string
+}
+
+const loadReport = (path: string): LoadedReport => {
   if (!existsSync(path)) {
     return {}
   }
+
   try {
     return { report: Schema.decodeUnknownSync(MutationReport)(JSON.parse(readFileSync(path, "utf8"))) }
   } catch (error) {
@@ -227,72 +247,93 @@ const loadReport = (path: string): { readonly report?: MutationReport; readonly 
 /** 基準を作る。作れなければBaselineFailureを投げる。分岐点の設定で集めたテストと対象のソースを返す。 */
 const buildBaseline = async (base: string, worktree: string, temporary: string, setupFiles: ReadonlyArray<string>): Promise<Scope> => {
   const added = git("worktree", "add", "--detach", worktree, base)
+
   if (!added.ok) {
     say(tail(added.output))
     throw new BaselineFailure(`基準のコミット${base}を一時ディレクトリに取り出せませんでした。上のgitの出力を確かめてください。`)
   }
+
   // 分岐点のVitestとmutatorの設定を、今のものに入れ替える前に写しておく。
   const baseConfigs = readdirSync(worktree).filter((file) => /^(?:vitest|mutator)\.config\./u.test(file))
   mkdirSync(join(worktree, BASE_CONFIG_DIR))
+
   for (const name of baseConfigs) {
     copyFileSync(join(worktree, name), join(worktree, BASE_CONFIG_DIR, name))
   }
+
   // 環境のファイルを、基準のものから今のものに入れ替える。今だけにあるものは足し、基準だけにあるものは消す。
   for (const name of readdirSync(worktree).filter((file) => isEnvironmentFile(file))) {
     rmSync(join(worktree, name))
   }
+
   for (const name of readdirSync(root).filter((file) => isEnvironmentFile(file))) {
     copyFileSync(join(root, name), join(worktree, name))
   }
+
   for (const file of setupFiles) {
     mkdirSync(dirname(join(worktree, file)), { recursive: true })
     copyFileSync(join(root, file), join(worktree, file))
   }
+
   // --ignore-scriptsで、lefthookのprepareがこのリポジトリの.git/hooksを書き換えないようにする。
   // node_modulesは今のものをsymlinkで使い回さない。mutatorの--sinceが、未追跡のsymlinkを読んで失敗するため。
   const installed = pnpm(["install", "--frozen-lockfile", "--offline", "--ignore-scripts"], worktree)
+
   if (!installed.ok) {
     say(tail(installed.output))
     throw new BaselineFailure(
       `基準のコミット${base}に、今の依存を入れられませんでした。今の作業ツリーでpnpm installを実行してから、もう一度実行してください。`
     )
   }
+
   // 分岐点のVitestの設定が無ければ、Vitestの既定で集める。
   const baseVitest = baseConfigs.find((name) => name.startsWith("vitest.")) ?? "vitest.config.mjs"
+
   if (!baseConfigs.includes(baseVitest)) {
     writeFileSync(join(worktree, BASE_CONFIG_DIR, baseVitest), "export default {}\n")
   }
+
   // mutatorが探すのと同じ順で、最初に見つかった設定を使う。無ければ、mutatorの既定で数える。
   const baseMutator = MUTATOR_CONFIG_FILES.find((name) => baseConfigs.includes(name)) ?? "mutator.config.json"
   const baseMutatorConfig = join(worktree, BASE_CONFIG_DIR, baseMutator)
+
   if (!baseConfigs.includes(baseMutator)) {
     writeFileSync(baseMutatorConfig, "{}\n")
   }
+
   const scope = {
     baseTests: collectedTests(worktree, temporary, join(worktree, BASE_CONFIG_DIR, baseVitest)),
     baseSources: await mutatedSources(worktree, baseMutatorConfig)
   }
+
   say(`基準のコミット${base}で、ミューテーションテストを全件実行します。`)
   const started = performance.now()
   const full = run(process.execPath, [mutatorCli(worktree), "--reporter", "json"], worktree)
+
   if (!full.ok) {
     say(tail(full.output))
     throw new BaselineFailure(
       `基準のコミット${base}のテストが、今の依存と設定では通りませんでした（上の出力）。多くは、依存の更新でテストが壊れたときに起きます。今の作業ツリーでpnpm testが通るように直してください。今のテストが通るのに起きるときは、基準のテストが今の依存や設定（setupFilesなど）に合っていません。依存や設定の変更と、それに合わせたテストの直しを分け、新旧どちらでも通る直しを先にmainに入れてください。`
     )
   }
+
   // 実行しなかったミュータントが残ると、その分だけ比べる相手が欠け、テストを弱めても見逃す。
   const baseReport = loadReport(join(worktree, reportPath))
+
   if (baseReport.report === undefined) {
     throw new BaselineFailure(`基準のコミット${base}の全件の結果を読めませんでした。${baseReport.error ?? "レポートがありません。"}`)
   }
+
   const pending = pendingKeys(baseReport.report)
+
   if (pending.length > 0) {
     throw new BaselineFailure(
       `基準のコミット${base}の全件の実行で、実行しなかったミュータントが${pending.length}件ありました（${pending.slice(0, 5).join("、")}）。全件が途中で打ち切られています。`
     )
   }
+
   say(`基準の結果ができました（${Math.round((performance.now() - started) / 1000)}秒）。変更を入れた作業ツリーで、差分を実行します。`)
+
   return scope
 }
 
@@ -310,11 +351,15 @@ const runOnly = (
     [mutatorCli(directory), ...keys.flatMap((key) => ["--only", key]), "--kill-matrix", "--reporter", "json", "--report-dir", reportDir],
     directory
   )
+
   const loaded = loadReport(join(reportDir, "mutation.json"))
+
   if (!result.ok || loaded.report === undefined) {
     say(tail(result.output))
+
     return loaded.error === undefined ? {} : { error: loaded.error }
   }
+
   return loaded
 }
 
@@ -322,6 +367,7 @@ const runOnly = (
 const listKeys = async (directory: string): Promise<ReadonlyArray<{ readonly key: string; readonly file: string }>> => {
   const resolved = await resolveValues(parseCli([]), directory)
   const real = realpathSync.native(directory)
+
   return (await listMutants({ ...resolved.run, root: resolved.root }))
     .filter((mutant) => mutant.ignored === undefined)
     .map((mutant) => ({ key: mutant.key, file: fromRoot(mutant.file, real) }))
@@ -336,6 +382,7 @@ const readIfExists = (path: string): string | undefined => (existsSync(path) ? r
 const restoreSettings = (directory: string, settings: Settings): void => {
   for (const [file, content] of settings) {
     const path = join(directory, file)
+
     if (content === undefined) {
       rmSync(path, { force: true })
     } else {
@@ -366,8 +413,10 @@ const measureOriginal = async (
 ): Promise<Original | undefined> => {
   const atBase = (file: string): string | undefined => {
     const shown = git("show", `${base}:${file}`)
+
     return shown.ok ? shown.output : undefined
   }
+
   const names = [
     ...readdirSync(root).filter((file) => isSettingFile(file)),
     ...git("ls-tree", "--name-only", base)
@@ -375,40 +424,52 @@ const measureOriginal = async (
       .filter((file) => isSettingFile(file)),
     ...setupFiles
   ]
+
   const settings = new Map([...new Set(names)].map((file) => [file, atBase(file)] as const))
   restoreSettings(worktree, settings)
+
   // 分岐点のVitestの設定が読むsetupFilesは、worktreeでは分岐点の物のまま。今と違えば数え直す。
   for (const file of (await vitestFiles(worktree)).setupFiles) {
     if (!settings.has(file)) {
       settings.set(file, atBase(file))
     }
   }
+
   if ([...settings].every(([file, content]) => readIfExists(join(root, file)) === content)) {
     return undefined
   }
+
   const baseReport = loadReport(join(temporary, "base-report.json")).report
+
   if (baseReport === undefined) {
     throw new BaselineFailure("基準の全件の結果を読めませんでした。")
   }
+
   const statuses = new Map(
     Object.values(baseReport.files).flatMap((entry) => entry.mutants.map((mutant) => [mutant.id, mutant.status] as const))
   )
+
   rmSync(join(worktree, ".mutator"), { recursive: true, force: true })
   const candidates = (await listKeys(worktree)).filter((mutant) => statuses.get(mutant.key) !== "Killed")
+
   if (candidates.length === 0) {
     return { candidates, report: { schemaVersion: "2", comparison: "available", findings: [], files: {} }, settings }
   }
+
   say(
     `テストかmutatorの設定が分岐点と違うので、今の設定の基準でKilledでないミュータント${candidates.length}件を、基準のコミットで分岐点の設定のまま実行します。`
   )
+
   const loaded = runOnly(
     worktree,
     candidates.map((mutant) => mutant.key),
     join(temporary, "original")
   )
+
   if (loaded.report === undefined) {
     throw new BaselineFailure(`基準のコミットのミュータントを、分岐点の設定のまま実行できませんでした（上の出力）。${loaded.error ?? ""}`)
   }
+
   return { candidates, report: loaded.report, settings }
 }
 
@@ -418,32 +479,44 @@ const measureOriginal = async (
  */
 const recheckNow = async (keys: ReadonlyArray<string>, temporary: string, settings: Settings): Promise<Recheck> => {
   const directory = join(temporary, "now")
+
   const files = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
     .output.split("\0")
     .filter((file) => file !== "" && existsSync(join(root, file)) && statSync(join(root, file)).isFile())
+
   for (const file of files) {
     mkdirSync(dirname(join(directory, file)), { recursive: true })
     copyFileSync(join(root, file), join(directory, file))
   }
+
   restoreSettings(directory, settings)
   say(`設定で比べる対象から外れたミュータント${keys.length}件を、今の作業ツリーの写しで、分岐点の設定のまま実行し直します。`)
   const installed = pnpm(["install", "--frozen-lockfile", "--offline", "--ignore-scripts"], directory)
+
   if (!installed.ok) {
     say(tail(installed.output))
+
     return { listed: new Set(keys) }
   }
+
   let listed: ReadonlySet<string>
+
   try {
     listed = new Set((await listKeys(directory)).map((mutant) => mutant.key))
   } catch (error) {
     say(error instanceof Error ? error.message : String(error))
+
     return { listed: new Set(keys) }
   }
+
   const existing = keys.filter((key) => listed.has(key))
+
   if (existing.length === 0) {
     return { listed }
   }
+
   const loaded = runOnly(directory, existing, join(temporary, "now-report"))
+
   return loaded.report === undefined ? { listed } : { listed, report: loaded.report }
 }
 
@@ -460,20 +533,23 @@ const adoptBaseline = (worktree: string, temporary: string): void => {
       copyFileSync(join(worktree, from), join(temporary, to))
     }
   }
+
   const target = join(root, ".mutator")
   rmSync(target, { recursive: true, force: true })
   mkdirSync(join(target, "scopes"), { recursive: true })
   const source = join(worktree, ".mutator")
   const scopes = existsSync(join(source, "scopes")) ? readdirSync(join(source, "scopes")).filter((file) => file.endsWith(".json")) : []
+
   for (const name of scopes) {
     copyFileSync(join(source, "scopes", name), join(target, "scopes", name))
   }
+
   if (existsSync(join(source, "snapshot.json"))) {
     copyFileSync(join(source, "snapshot.json"), join(target, "snapshot.json"))
   }
 }
 
-const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"))
+const readText = (path: string): string => readFileSync(path, "utf8")
 
 const unreadable = (path: string, detail: string): ReadonlyArray<string> => [reviewUnreadableReport(path, detail)]
 
@@ -485,34 +561,42 @@ const SNAPSHOTS = "基準か今の.mutator/snapshot.json"
  */
 const checkUnselected = (current: MutationReport, temporary: string, touched: (test: string) => boolean): ReadonlyArray<string> => {
   const baseReport = loadReport(join(temporary, "base-report.json"))
+
   if (baseReport.report === undefined) {
     return unreadable("基準のレポート", baseReport.error ?? "ありません。")
   }
+
   let keys: ReadonlyArray<string>
+
   try {
     keys = unselectedCandidates(
       baseReport.report,
       current,
-      snapshotRows(readJson(join(temporary, "base-snapshot.json"))),
-      snapshotRows(readJson(join(root, ".mutator/snapshot.json"))),
+      snapshotRows(readText(join(temporary, "base-snapshot.json"))),
+      snapshotRows(readText(join(root, ".mutator/snapshot.json"))),
       touched
     )
   } catch (error) {
     return unreadable(SNAPSHOTS, error instanceof Error ? error.message : String(error))
   }
+
   if (keys.length === 0) {
     return []
   }
+
   say(`差分の実行で選ばれなかったミュータント${keys.length}件を、実行し直します。`)
   const held = join(temporary, "held-mutator")
   const directory = join(temporary, "unselected")
   cpSync(join(root, ".mutator"), held, { recursive: true })
+
   try {
     rmSync(join(root, ".mutator"), { recursive: true, force: true })
     const loaded = runOnly(root, keys, directory)
+
     if (loaded.report === undefined) {
       return unreadable("実行し直しのレポート", loaded.error ?? "実行し直しに失敗しました。")
     }
+
     return reviewUnselected(baseReport.report, keys, loaded.report)
   } finally {
     rmSync(join(root, ".mutator"), { recursive: true, force: true })
@@ -525,14 +609,16 @@ const readTouched = (
   temporary: string,
   current: MutationReport | undefined,
   changedFiles: ReadonlyArray<string>
-): ((test: string) => boolean) | string => {
+): Result.Result<(test: string) => boolean, string> => {
   try {
-    return touchedTests(current, changedFiles, [
-      snapshotDeps(readJson(join(temporary, "base-snapshot.json"))),
-      snapshotDeps(readJson(join(root, ".mutator/snapshot.json")))
-    ])
+    return Result.succeed(
+      touchedTests(current, changedFiles, [
+        snapshotDeps(readText(join(temporary, "base-snapshot.json"))),
+        snapshotDeps(readText(join(root, ".mutator/snapshot.json")))
+      ])
+    )
   } catch (error) {
-    return error instanceof Error ? error.message : String(error)
+    return Result.fail(error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -553,7 +639,9 @@ const judge = async (
     [mutatorCli(root), "--since", base, "--include-test-changes", "--kill-matrix", "--reporter", "text", "--reporter", "json"],
     root
   )
+
   process.stdout.write(diff.output)
+
   if (!diff.ok) {
     return {
       lines: [
@@ -561,39 +649,50 @@ const judge = async (
       ]
     }
   }
+
   // 分岐点の設定から外れたもののうち、今もあるもの。消したファイルは、テストを弱めた変更として検出する。
   const droppedTests = reviewDroppedTests(
     missingFrom(scope.baseTests, collectedTests(root, temporary)).filter((file) => existsSync(join(root, file)))
   )
+
   const droppedFiles = missingFrom(scope.baseSources, await mutatedSources(root))
   const droppedSources = reviewDroppedSources(droppedFiles)
+
   // コミットしていない変更と、まだ追跡していないファイルも含める。mutatorの--sinceと同じ範囲にする。
   // 名前を変えたファイルは、前と後の両方の名前を入れる。
   const changed = [
     ...git("diff", "--no-renames", "--name-only", base).output.split("\n"),
     ...git("ls-files", "--others", "--exclude-standard").output.split("\n")
   ].filter((file) => file !== "")
+
   const loaded = loadReport(join(root, reportPath))
+
   const review =
     loaded.error === undefined ? reviewFindings(loaded.report, reportPath) : { lines: [reviewUnreadableReport(reportPath, loaded.error)] }
+
   const touched = readTouched(temporary, loaded.report, changed)
+
   const unselected =
     loaded.report === undefined
       ? []
-      : typeof touched === "string"
-        ? unreadable(SNAPSHOTS, touched)
-        : checkUnselected(loaded.report, temporary, touched)
+      : Result.isFailure(touched)
+        ? unreadable(SNAPSHOTS, touched.failure)
+        : checkUnselected(loaded.report, temporary, touched.success)
+
   // 対象から外したファイルのものは、上のdroppedSourcesで失敗にするので重ねない。
   // snapshotを読めなければ、上のunselectedが失敗にする。
   const removedFiles = new Set(droppedFiles)
   let droppedMutants: ReadonlyArray<string> = []
-  if (original !== undefined && typeof touched !== "string") {
+
+  if (original !== undefined && Result.isSuccess(touched)) {
     const candidates = original.candidates.filter((mutant) => !removedFiles.has(mutant.file)).map((mutant) => mutant.key)
-    const targets = recheckTargets(original.report, candidates, touched)
+    const targets = recheckTargets(original.report, candidates, touched.success)
     const recheck = targets.length === 0 ? undefined : await recheckNow(targets, temporary, original.settings)
-    droppedMutants = reviewDroppedMutants(original.report, candidates, touched, recheck)
+    droppedMutants = reviewDroppedMutants(original.report, candidates, touched.success, recheck)
   }
+
   return {
+    ...review,
     lines: [
       ...reviewSettingChanges(changed, setupFiles),
       ...reviewSkippedTests(diff.output),
@@ -603,8 +702,7 @@ const judge = async (
       ...reviewNotRun(diff.output),
       ...unselected,
       ...review.lines
-    ],
-    ...(review.counts === undefined ? {} : { counts: review.counts })
+    ]
   }
 }
 
@@ -619,8 +717,10 @@ type LockInfo = typeof LockInfo.Type
 const createLock = (path: string, info: LockInfo): boolean => {
   const draft = `${path}.${process.pid}.tmp`
   writeFileSync(draft, JSON.stringify(info))
+
   try {
     linkSync(draft, path)
+
     return true
   } catch {
     return false
@@ -647,6 +747,7 @@ const readLock = (path: string): LockInfo | undefined => {
 const isAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
+
     return true
   } catch (error) {
     // EPERMは、他のユーザーのプロセスとして生きている。
@@ -661,6 +762,7 @@ const removeLeftovers = (temporary: string | undefined): void => {
   if (temporary === undefined || !isAbsolute(temporary) || !/^mutation-base-[^/\\]+$/u.test(basename(temporary))) {
     return
   }
+
   git("worktree", "remove", "--force", join(temporary, "base"))
   rmSync(temporary, { recursive: true, force: true })
   git("worktree", "prune")
@@ -673,28 +775,35 @@ interface Lock {
 
 const acquireLock = (): Lock => {
   const path = resolve(root, git("rev-parse", "--git-path", "mutation-diff.lock").output.trim())
+
   if (createLock(path, { pid: process.pid })) {
     return { path, held: true }
   }
+
   // 古いロックを2つが同時に見つけても、取り直すのは1つだけにする。mkdirは、既にあれば失敗する。
   // 取り直しの途中で強制終了されると、このディレクトリが残る。そのときは、止まった文言のパスを消してもらう。
   const reclaim = `${path}.reclaim`
+
   try {
     mkdirSync(reclaim)
   } catch {
     return { path: reclaim, held: false }
   }
+
   try {
     // 取り直しの役を得た後で読み直す。先に取り直した他のプロセスの、新しいロックを消さないため。
     const info = readLock(path)
+
     if (existsSync(path) && (info === undefined || isAlive(info.pid))) {
       return { path, held: false }
     }
+
     removeLeftovers(info?.temporary)
     rmSync(path, { force: true })
   } finally {
     rmSync(reclaim, { recursive: true, force: true })
   }
+
   return { path, held: createLock(path, { pid: process.pid }) }
 }
 
@@ -704,15 +813,20 @@ const withBaseline = async (ref: string, lock: string): Promise<Outcome> => {
       .output.split("\n")
       .filter((file) => file !== "")
   )
+
   if (tracked.length > 0) {
     return { lines: tracked }
   }
+
   const config = await loadConfig(root)
   const limits = reviewRunLimits(config?.config, config === undefined ? "mutator.config.*" : fromRoot(config.path))
+
   if (limits.length > 0) {
     return { lines: limits }
   }
+
   const mergeBase = git("merge-base", ref, "HEAD")
+
   if (!mergeBase.ok) {
     return {
       lines: [
@@ -722,16 +836,19 @@ const withBaseline = async (ref: string, lock: string): Promise<Outcome> => {
       ]
     }
   }
+
   const base = mergeBase.output.trim()
   // 前回に強制終了されて残った登録を消す。
   git("worktree", "prune")
   const temporary = mkdtempSync(join(tmpdir(), "mutation-base-"))
   updateLock(lock, { pid: process.pid, temporary })
   const worktree = join(temporary, "base")
+
   try {
     const { configFile, setupFiles } = await vitestFiles()
     let scope: Scope
     let original: Original | undefined
+
     try {
       scope = await buildBaseline(base, worktree, temporary, [...configFile, ...setupFiles])
       adoptBaseline(worktree, temporary)
@@ -740,11 +857,13 @@ const withBaseline = async (ref: string, lock: string): Promise<Outcome> => {
       git("worktree", "remove", "--force", worktree)
       git("worktree", "prune")
     }
+
     return await judge(base, scope, temporary, setupFiles, original)
   } catch (error) {
     if (!(error instanceof BaselineFailure)) {
       throw error
     }
+
     return { lines: [reviewBaselineFailure(error.message)] }
   } finally {
     rmSync(temporary, { recursive: true, force: true })
@@ -755,28 +874,39 @@ const withBaseline = async (ref: string, lock: string): Promise<Outcome> => {
 const finish = (outcome: Outcome): number => {
   const summary = summarize(outcome.lines, outcome.counts)
   say([...outcome.lines, summary.line].join("\n"))
+
   return summary.exitCode
 }
 
 const main = async (): Promise<number> => {
-  const options = parseOptions(process.argv.slice(2))
-  if (typeof options === "string") {
-    process.stderr.write(`${options}\n使い方: node scripts/mutation-diff.ts [基準のref] [--skip-without-base]\n`)
+  const parsed = parseOptions(process.argv.slice(2))
+
+  if (Result.isFailure(parsed)) {
+    process.stderr.write(`${parsed.failure}\n使い方: node scripts/mutation-diff.ts [基準のref] [--skip-without-base]\n`)
+
     return 2
   }
+
+  const options = parsed.success
+
   if (!git("rev-parse", "--verify", "--quiet", `${options.ref}^{commit}`).ok) {
     if (options.skipWithoutBase) {
       say(`skipping mutation:diff: ${options.ref} not found`)
+
       return 0
     }
+
     say(
       reviewBaselineFailure(
         `基準のref（${options.ref}）が見つかりませんでした。CIではactions/checkoutにfetch-depth: 0を付けて、マージ先のブランチを取得してください。`
       )
     )
+
     return 1
   }
+
   const lock = acquireLock()
+
   if (!lock.held) {
     return finish({
       lines: [
@@ -786,6 +916,7 @@ const main = async (): Promise<number> => {
       ]
     })
   }
+
   try {
     return finish(await withBaseline(options.ref, lock.path))
   } finally {
@@ -799,5 +930,6 @@ try {
   if (!(error instanceof Interrupted)) {
     throw error
   }
+
   process.exitCode = 130
 }

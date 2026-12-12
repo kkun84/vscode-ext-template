@@ -14,4 +14,5 @@ const results = await Promise.all(
 for (const { file, size, limit } of results) {
   console.log(`${size <= limit ? "ok  " : "over"} ${file} ${size} / ${limit} bytes`)
 }
+
 process.exitCode = results.every(({ size, limit }) => size <= limit) ? 0 : 1

@@ -10,9 +10,12 @@ import { _electron as electron, type ElectronApplication, type Page } from "@pla
 
 export type ExtensionKind = "desktop" | "web"
 
+/** settings.jsonに書く値。 */
+export type SettingValue = string | number | boolean | null | ReadonlyArray<SettingValue> | { readonly [key: string]: SettingValue }
+
 export interface LaunchOptions {
   readonly kind: ExtensionKind
-  readonly settings: Readonly<Record<string, unknown>>
+  readonly settings: Readonly<Record<string, SettingValue>>
   /** ワークスペースに置くファイル。キーはワークスペースからの相対パス。 */
   readonly files: Readonly<Record<string, string>>
   /** falseならフォルダを開かずに起動する。 */
@@ -31,9 +34,11 @@ const repository = resolve(import.meta.dirname, "..")
 // 実行ファイルはglobal-setup.tsが用意する。
 const executable = (): string => {
   const path = process.env["VSCODE_EXECUTABLE"]
+
   if (path === undefined) {
     throw new Error("VSCODE_EXECUTABLE is not set. Run the E2E tests with playwright.config.ts, whose globalSetup sets it.")
   }
+
   return path
 }
 
@@ -62,11 +67,13 @@ export const launch = async (options: LaunchOptions): Promise<Editor> => {
 
   // 他のツールがELECTRON_RUN_AS_NODEを設定していると、エディタがNode.jsとして起動してしまう。
   const env: Record<string, string> = {}
+
   for (const [key, value] of Object.entries(process.env)) {
     if (key !== "ELECTRON_RUN_AS_NODE" && value !== undefined) {
       env[key] = value
     }
   }
+
   const app = await electron.launch({
     executablePath: executable(),
     env,
@@ -86,6 +93,7 @@ export const launch = async (options: LaunchOptions): Promise<Editor> => {
       "--locale=en"
     ]
   })
+
   return {
     app,
     window: await app.firstWindow(),

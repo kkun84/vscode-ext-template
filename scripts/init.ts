@@ -46,26 +46,33 @@ const main = (): void => {
       repository: { type: "string" }
     }
   })
+
   const { name, publisher, prefix, repository } = values
   const displayName = values["display-name"]
+
   if (name === undefined || publisher === undefined || prefix === undefined || displayName === undefined || repository === undefined) {
     console.error(
       "--name、--publisher、--prefix、--display-name、--repositoryを指定してください。使い方はscripts/init.tsの先頭にあります。"
     )
     process.exitCode = 1
+
     return
   }
+
   const names: Names = { name, publisher, prefix, displayName, displayNameJa: values["display-name-ja"] ?? displayName, repository }
   const root = resolve(import.meta.dirname, "..")
   const files = listFiles([], root).filter((file) => TARGETS.test(file.slice(root.length + 1).replaceAll("\\", "/")))
+
   for (const file of files) {
     const before = readFileSync(file, "utf8")
     const after = rename(before, names)
+
     if (after !== before) {
       writeFileSync(file, after)
       console.log(`renamed: ${file.slice(root.length + 1)}`)
     }
   }
+
   console.log(`次に、${join("README.md")}とLICENSEを自分の拡張機能に合わせて書き直し、pnpm checkを実行してください。`)
 }
 

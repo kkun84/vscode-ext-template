@@ -23,18 +23,25 @@ import { join, resolve } from "node:path"
 
 const root = resolve(import.meta.dirname, "..")
 
-const run = (command: string, args: ReadonlyArray<string>, cwd: string): { readonly status: number | null; readonly output: string } => {
+interface Outcome {
+  readonly status: number | null
+  readonly output: string
+}
+
+const run = (command: string, args: ReadonlyArray<string>, cwd: string): Outcome => {
   const result = spawnSync(command, args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GITHUB_ACTIONS: "" }
   })
+
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` }
 }
 
 const must = (command: string, args: ReadonlyArray<string>, cwd: string): void => {
   const result = run(command, args, cwd)
+
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")}が失敗しました。\n${result.output}`)
   }
@@ -42,6 +49,7 @@ const must = (command: string, args: ReadonlyArray<string>, cwd: string): void =
 
 const pnpm = (args: ReadonlyArray<string>, cwd: string): void => {
   const execPath = process.env["npm_execpath"]
+
   if (execPath !== undefined && /\.[cm]?js$/u.test(execPath)) {
     must(process.execPath, [execPath, ...args], cwd)
   } else {
@@ -114,25 +122,32 @@ export default defineConfig({
 })
 `
 
-const mutatorConfig = (extra: object = {}): string =>
+interface MutatorConfigExtra {
+  readonly since?: string
+  readonly timeBudget?: number
+  readonly excludedMutators?: ReadonlyArray<string>
+}
+
+const mutatorConfig = (extra: MutatorConfigExtra = {}): string =>
   `${JSON.stringify({ include: ["src/core/selftest-sample.ts", "src/core/selftest-word.ts"], reporters: ["json"], ...extra })}\n`
 
-interface Case {
+interface Case extends Outcome {
   readonly name: string
-  readonly status: number | null
-  readonly output: string
 }
 
 const check = (cases: ReadonlyArray<Case>, expected: ReadonlyArray<{ readonly status: number; readonly text: string }>): boolean =>
   cases.every((result, index) => result.status === expected[index]?.status && result.output.includes(expected[index]?.text ?? ""))
 
 const temporary = mkdtempSync(join(tmpdir(), "mutation-selftest-"))
+
 try {
   const repo = join(temporary, "repo")
   must("git", ["clone", "--quiet", "--no-hardlinks", root, repo], temporary)
+
   for (const file of ["scripts/mutation-diff.ts", "scripts/mutation-report.ts"]) {
     copyFileSync(join(root, file), join(repo, file))
   }
+
   writeFileSync(join(repo, "src/core/selftest-sample.ts"), sample)
   writeFileSync(join(repo, "src/core/selftest-sample.test.ts"), tests)
   writeFileSync(join(repo, "src/core/selftest-word.ts"), word)
@@ -141,14 +156,18 @@ try {
   writeFileSync(join(repo, "src/core/selftest-word.test.ts"), helperTests)
   writeFileSync(join(repo, "vitest.config.ts"), vitestConfig)
   writeFileSync(join(repo, "mutator.config.json"), mutatorConfig())
+
   // 分岐点では、使わない引数を許す。
   const tsconfig = (noUnusedParameters: boolean): string => {
     const text = readFileSync(join(root, "tsconfig.json"), "utf8")
+
     if (!text.includes('"noUnusedParameters": true')) {
       throw new Error("tsconfig.jsonにnoUnusedParameters: trueがありません。自己検査の見本を合わせてください。")
     }
+
     return text.replace('"noUnusedParameters": true', `"noUnusedParameters": ${noUnusedParameters}`)
   }
+
   writeFileSync(join(repo, "tsconfig.json"), tsconfig(false))
   must("git", ["add", "-A"], repo)
   must(
@@ -173,21 +192,27 @@ try {
 
   const diff = (): { readonly status: number | null; readonly output: string } =>
     run(process.execPath, [join(repo, "scripts/mutation-diff.ts"), "origin/main"], repo)
+
   const unchanged = { name: "何も変えない", ...diff() }
+
   const without = (name: string): string => {
     const start = tests.indexOf(`\nit("${name}`)
     const end = tests.indexOf("\n})\n", start) + "\n})\n".length
+
     return tests.slice(0, start) + tests.slice(end)
   }
+
   writeFileSync(join(repo, "src/core/selftest-sample.test.ts"), without("上限以下なら"))
   const weakened = { name: "関数の中を確かめるテストを消す", ...diff() }
   writeFileSync(join(repo, "src/core/selftest-sample.test.ts"), tests.replace("上限以下ならそのまま返す", "上限以下なら値を変えない"))
   const renamed = { name: "テストの題名だけを変える", ...diff() }
+
   // テストは残し、アサーションだけを消す。テストを消すとmutatorが自分で見つけるので、この形で確かめる。
   const withoutWordAssertions = tests.replace(
     '  expect(isWord("ab1")).toBe(false)\n  expect(isWord("1abc")).toBe(false)\n  expect(isWord("")).toBe(false)\n',
     ""
   )
+
   writeFileSync(join(repo, "src/core/selftest-sample.test.ts"), withoutWordAssertions)
   const topLevel = { name: "モジュールの直下を確かめるアサーションを消す", ...diff() }
   writeFileSync(join(repo, "src/core/selftest-sample.test.ts"), tests)
@@ -217,6 +242,7 @@ try {
     without("絶対値を返す").replace("clamp, isWord, magnitude", "clamp, isWord")
   )
   const typeHidden = { name: "tsconfig.jsonでミュータントをCompileErrorにし、それを検出していたテストも消す", ...diff() }
+
   const cases = [
     unchanged,
     weakened,
@@ -230,9 +256,11 @@ try {
     excludedWithSource,
     typeHidden
   ]
+
   for (const result of cases) {
     process.stdout.write(`--- ${result.name}: 終了コード${result.status}\n${result.output}\n`)
   }
+
   const passed = check(cases, [
     { status: 0, text: "判定の結果: エラー0件" },
     { status: 1, text: "title=テストが弱くなった::" },
@@ -246,6 +274,7 @@ try {
     { status: 0, text: "title=ミュータントが設定で外れた::" },
     { status: 1, text: "title=テストを弱めて、設定で比べる対象から外した::" }
   ])
+
   process.stdout.write(
     passed
       ? "判定の自己検査: 何も変えなければ成功し、テストやアサーションを消すか、判定を外す設定を足せば失敗しました。\n"

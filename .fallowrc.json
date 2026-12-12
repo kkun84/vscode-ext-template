@@ -4,10 +4,21 @@
   "entry": ["src/entrypoints/node/extension.ts", "src/entrypoints/web/extension.ts"],
   // 拡張機能の外で動く道具。テスト、E2E、ビルドやlintのスクリプト。
   "supportEntry": ["scripts/*.ts", "scripts/lint/*/cli.ts", "e2e/**/*.spec.ts", "*.config.ts", "src/**/*.test.ts", "scripts/**/*.test.ts"],
-  "ignorePatterns": ["dist/**", "out/**", "coverage/**", ".mutator/**", "test-results/**", ".vscode-test/**", ".ref/**"],
+  // tools/oxlint/anti-slopは上流から写したoxlintのプラグインで、.oxlintrc.jsonのjsPluginsから読む。
+  "ignorePatterns": [
+    "dist/**",
+    "out/**",
+    "coverage/**",
+    ".mutator/**",
+    "test-results/**",
+    ".vscode-test/**",
+    ".ref/**",
+    "tools/oxlint/anti-slop/**"
+  ],
   // @effect/tsgoはscripts/typecheck.tsがバイナリとして呼び、@effect/language-serviceは
   // tsconfig.jsonのプラグインとして読み込むので、fallowからは使っているように見えない。
-  "ignoreDependencies": ["@effect/language-service", "@effect/tsgo"],
+  // @oxlint/pluginsは、上で外したtools/oxlint/anti-slopだけが読み込む。
+  "ignoreDependencies": ["@effect/language-service", "@effect/tsgo", "@oxlint/plugins"],
   "rulePacks": ["architecture.rules.json"],
   // テストは、準備、実行、確認が1か所で読めることを優先し、重複を許す。
   "duplicates": {
